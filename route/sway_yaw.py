@@ -57,14 +57,22 @@ def hull_derivatives(cb, cpa, cwa):
     return y_b, n_b
 
 
+def _ship(prm):
+    """Length, draught and hull derivatives: the Galicia's (Kijima and Nakiri) unless prm gives them (version 6)."""
+    l_, d_ = prm.get("L", L), prm.get("D", D)
+    if "y_b" in prm:
+        return l_, d_, prm["y_b"], prm["n_b"]
+    return (l_, d_) + hull_derivatives(prm["cb"], prm["cpa"], prm["cwa"])
+
+
 def equilibrium(force, x_a, v_kn, prm):
     """Drift (rad), rudder angle (rad), rudder normal force (N) and added resistance (N) for a side force 'force' (N)
     applied at x_a (m forward of midships)."""
     u = v_kn * KN
+    L, D, y_b, n_b = _ship(prm)
     q = 0.5 * RHO_W * L * D * u * u
-    y_b, n_b = hull_derivatives(prm["cb"], prm["cpa"], prm["cwa"])
     a_r = prm["ar_ld"] * L * D
-    f_alpha = 6.13 * prm["lam"] / (prm["lam"] + 2.25)
+    f_alpha = prm.get("f_alpha") or 6.13 * prm["lam"] / (prm["lam"] + 2.25)
     k_r = 0.5 * RHO_W * a_r * (prm["ur"] * u) ** 2 * f_alpha
     l_r = (abs(prm["x_r"]) + prm["a_h"] * abs(prm["x_h"])) * L
     beta = force * (1.0 + (1.0 + prm["a_h"]) * x_a / l_r) / (q * (y_b + (1.0 + prm["a_h"]) * L * n_b / l_r))
@@ -82,10 +90,10 @@ def quad_coeffs(v_kn, prm):
     (sin delta = delta). It is the same physics as equilibrium(), linear in (Y, N); the coefficients scale with
     1/U^2."""
     u = v_kn * KN
+    L, D, y_b, n_b = _ship(prm)
     q = 0.5 * RHO_W * L * D * u * u
-    y_b, n_b = hull_derivatives(prm["cb"], prm["cpa"], prm["cwa"])
     a_r = prm["ar_ld"] * L * D
-    f_alpha = 6.13 * prm["lam"] / (prm["lam"] + 2.25)
+    f_alpha = prm.get("f_alpha") or 6.13 * prm["lam"] / (prm["lam"] + 2.25)
     k_r = 0.5 * RHO_W * a_r * (prm["ur"] * u) ** 2 * f_alpha
     l_r = (abs(prm["x_r"]) + prm["a_h"] * abs(prm["x_h"])) * L
     den = q * (y_b + (1.0 + prm["a_h"]) * L * n_b / l_r)
@@ -101,7 +109,29 @@ def e_equivalent(x_a, v_kn, prm, force=1e5):
     u = v_kn * KN
     q_w = 0.5 * RHO_W * u * u
     eq = equilibrium(force, x_a, v_kn, prm)
-    return force ** 2 / (math.pi * q_w * (2.0 * D) ** 2 * eq["dR"]), eq
+    return force ** 2 / (math.pi * q_w * (2.0 * prm.get("D", D)) ** 2 * eq["dR"]), eq
+
+
+# Version 6 (third simulated review, R1-1): the same balance for the KVLCC2, with the particulars, hull derivatives and
+# rudder coefficients of Yasukawa and Yoshimura (2015, Tables 1-3: L_pp 320 m, d 20.8 m, A_R 112.5 m2, f_alpha 2.747,
+# t_R 0.387, a_H 0.312, x'_H -0.464, x'_R -0.5, gamma_R 0.395-0.640, Y'_v -0.315, N'_v -0.137, X'_vv -0.040, so
+# c_H = 0.25), at 15.5 kn, against the efficiency e = 0.51-0.62 inferred from the 3-DOF simulations of Bickert et al.
+# (2025) for that ship (infer_eh.py). The rudder inflow u_R/U (0.9-1.3) and the centre of the side force (midships
+# +-0.1 L_pp) are not given there and are varied.
+KVLCC2 = dict(L=320.0, D=20.8, y_b=0.315, n_b=0.137, ar_ld=112.5 / (320.0 * 20.8), f_alpha=2.747, lam=1.0,
+              a_h=0.312, x_h=-0.464, x_r=-0.5, t_r=0.387, gamma_r=0.5175, ur=1.1, c_h=0.25)
+
+
+def kvlcc2_check():
+    out = {}
+    for xa in (-0.1, 0.0, 0.1):
+        es = []
+        for g in (0.395, 0.640):
+            for ur in (0.9, 1.1, 1.3):
+                es.append(e_equivalent(xa * 320.0, 15.5, dict(KVLCC2, gamma_r=g, ur=ur))[0])
+        out[f"x_a {xa:+.1f} L"] = dict(e_central=e_equivalent(xa * 320.0, 15.5, KVLCC2)[0], e_min=min(es),
+                                     e_max=max(es))
+    return out
 
 
 def main():
@@ -148,6 +178,9 @@ def main():
         print(f"\nStrong case, {lab} (U_a = 20 m/s, 18 kn): rotors {f_rot / 1e3:.0f} kN and ship {f_ship / 1e3:.0f} kN: "
               f"drift {math.degrees(eq['beta']):.2f} degrees, rudder {math.degrees(eq['delta']):.2f} degrees, "
               f"added resistance {eq['dR'] / 1e3:.1f} kN")
+    out["kvlcc2_check"] = kvlcc2_check()
+    print("\nKVLCC2 at 15.5 kn (Bickert et al. 2025, 3 DOF: e = 0.51-0.62): " + "; ".join(
+        f"{k} e {v['e_central']:.2f} ({v['e_min']:.2f}-{v['e_max']:.2f})" for k, v in out["kvlcc2_check"].items()))
     json.dump(out, open("sway_yaw.json", "w", encoding="utf-8"), indent=1, ensure_ascii=False)
     return out
 

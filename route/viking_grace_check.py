@@ -240,6 +240,26 @@ def main():
         chk = cf.CL_MULT_VG.get(f"{target:g}")
         if chk is None or abs(chk - round(m, 3)) > 5e-4:
             print(f"  WARNING: coefficients.CL_MULT_VG['{target:g}'] = {chk}; the fitted value is {m:.3f}")
+    # version 6 (third simulated review, R2-1): the same fit through the drag of the spinning rotor (C_D - C_D,0
+    # multiplied by m_D, lift unchanged; A-VG-D) and through both (lift x 1.125, half of the A-VG lift increase, and the
+    # drag fitted; A-VG-LD)
+    out["cd_fit"] = {}
+    for label, target, ml in (("207", REF_KW[0], 1.0), ("244.5", 0.5 * (REF_KW[0] + REF_KW[1]), 1.0),
+                              ("282", REF_KW[1], 1.0), ("LD 244.5", 0.5 * (REF_KW[0] + REF_KW[1]), 1.125)):
+        lo, hi = 0.0, 1.5
+        for _ in range(40):
+            mid = 0.5 * (lo + hi)
+            if evaluate(h_sea, V_SERVICE, p_vg(cl_mult=ml, cd_mult=mid))["thrust"] > target:
+                lo = mid
+            else:
+                hi = mid
+        m = 0.5 * (lo + hi)
+        r = evaluate(h_sea, V_SERVICE, p_vg(cl_mult=ml, cd_mult=m))
+        out["cd_fit"][label] = dict(cl_mult=ml, cd_mult=m, sea_cells=r)
+        print(f"Drag fit {label} (C_L x {ml}): m_D = {m:.3f}; thrust {r['thrust']:.1f} kW, net {r['net']:.1f} kW")
+        chk = cf.CD_MULT_VG.get(label)
+        if chk is None or abs(chk - round(m, 3)) > 5e-4:
+            print(f"  WARNING: coefficients.CD_MULT_VG['{label}'] = {chk}; the fitted value is {m:.3f}")
     # the same calculation for the Galicia (per rotor, April-October, crossings of the timetable), for comparison
     d, groups, nu, ng = rm.load_wind()
     gal = {}

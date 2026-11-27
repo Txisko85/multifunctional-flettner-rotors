@@ -111,6 +111,11 @@ COEF_SCENARIOS = {"A": dict(w=1.0), "A+": dict(w=1.0, k_max=4.0, us_max=46.0), "
                   "A-VG": dict(w=1.0, cl_mult=CL_MULT_VG["244.5"]),
                   "A-VG 207": dict(w=1.0, cl_mult=CL_MULT_VG["207"]),
                   "A-VG 282": dict(w=1.0, cl_mult=CL_MULT_VG["282"])}
+# Version 6 (third simulated review, R2-1): the same fit through the drag of the spinning rotor, (C_D - C_D,0) x m_D with
+# the lift of A (A-VG-D), and through both, lift x 1.125 and the drag fitted (A-VG-LD); viking_grace_check.py checks them.
+CD_MULT_VG = {"207": 0.611, "244.5": 0.355, "282": 0.107, "LD 244.5": 0.661}
+COEF_SCENARIOS.update({"A-VG-D": dict(w=1.0, cd_mult=CD_MULT_VG["244.5"]),
+                       "A-VG-LD": dict(w=1.0, cl_mult=1.125, cd_mult=CD_MULT_VG["LD 244.5"])})
 # ranges sampled in version 4 (scenario fixed): all but w
 RANGES_V4_MC = {k: v for k, v in RANGES_V4.items() if k != "w"}
 # Version 5: the induced resistance comes from the sway-yaw balance (sway_yaw.py); instead of e_span, the hull term c_H

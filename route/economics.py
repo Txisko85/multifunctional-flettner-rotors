@@ -53,7 +53,8 @@ USD_EUR = 1.12
 FUEL_USD = {"HSFO": 461.0, "VLSFO": 535.0, "MGO": 754.0}
 EUA, EUA_RANGE = 73.43, (73.43 * 0.7, 73.43 * 1.3)
 UKA = 63.27 / USD_EUR
-POOL_EUR_T = 200.0                          # EUR/t CO2e, OceanScore Pool Price Index (March 2026)
+POOL_EUR_T = 95.8                           # EUR/t CO2e, OceanScore Pool Price Index (20 October 2026); version 6
+POOL_HIGH = 200.0                           # EUR/t CO2e, the same index on 5 March 2026 (version 5 value)
 CAPEX_ROTOR = (560e3 + 140e3 + 10e3, 1050e3 + 263e3 + 10e3)    # EUR per rotor (EMSA 2023, table 7; 2021)
 OPEX_ROTOR = (12e3, 22e3)                   # EUR/yr per rotor (maintenance and repair)
 ELEC = (150.0, 250.0)                       # EUR/MWh, assumed
@@ -68,7 +69,7 @@ YEARS, RATE = 20, 0.08
 P_ME = 0.75 * rm.P_MCR
 P_AE_EEXI = 0.025 * rm.P_MCR + 250.0
 SFOC_AE = rm.SFOC_AE
-KEYS = ("R1", "T3", "T3x", "T5", "T4", "T2", "T1", "R1t", "R1-30", "R1-D5", "R1t+X", "fifth unit")
+KEYS = ("R1", "T3", "T3x", "T5", "T4", "T2", "T1", "R1t", "R1-30", "R1-D5", "R1t+X", "R1t-30", "fifth unit")
 
 
 def ghg_intensity(f):
@@ -76,13 +77,17 @@ def ghg_intensity(f):
     return f["wtt"] + (f["cf"] + GWP_CH4 * f["ch4"] + GWP_N2O * f["n2o"]) / f["lcv"]
 
 
-def fueleu_value_per_t(fuel, period):
-    """Value (EUR) of not consuming 1 t of fuel within the scope of FuelEU, at the penalty rate."""
+def fueleu_value_per_t(fuel, period, basis="penalty"):
+    """Value (EUR) of not consuming 1 t of fuel within the scope of FuelEU: the deficit it avoids, valued at the penalty
+    rate (basis 'penalty', an upper bound) or at a pool price in EUR/t CO2e (basis a number; version 6: a ship in
+    deficit can buy surplus in a pool, so the pool price is its marginal compliance cost)."""
     f = FUELS[fuel]
     i_act = ghg_intensity(f)
     target = GHG_REF * (1.0 - LIMIT_CUT[period])
     e_mj = f["lcv"] * 1e6
-    return max(i_act - target, 0.0) * e_mj / (i_act * VLSFO_MJ) * PENALTY
+    if basis == "penalty":
+        return max(i_act - target, 0.0) * e_mj / (i_act * VLSFO_MJ) * PENALTY
+    return max(i_act - target, 0.0) * e_mj / 1e6 * basis
 
 
 def annuity():
@@ -105,15 +110,15 @@ def port_split(res, n_units):
 
 
 def values(res, res5, period="2025-2029", eua=EUA, uka=UKA, fuel_sea="HSFO", fuel_berth="MGO", ops=False,
-           elec=ELEC[0], fuel_mult=1.0):
+           elec=ELEC[0], fuel_mult=1.0, basis=POOL_EUR_T):
     """Annual value (EUR) by topology and comparator: fuel, EU ETS, UK ETS and FuelEU, at sea and at berth."""
     cf_sea = rm.CF_FUEL                                   # t CO2/t (EU MRV of the Galicia)
     v_sea_t = (fuel_mult * FUEL_USD[fuel_sea] / USD_EUR + cf_sea * COV["ets_sea"] * eua
-               + COV["fueleu_sea"] * fueleu_value_per_t("HFO", period))
+               + COV["fueleu_sea"] * fueleu_value_per_t("HFO", period, basis))
     cf_b = FUELS["MGO"]["cf"] if fuel_berth == "MGO" else FUELS["HFO"]["cf"]
     fb = "MGO" if fuel_berth == "MGO" else "HFO"
     v_bilbao_t = fuel_mult * FUEL_USD[fuel_berth] / USD_EUR + cf_b * COV["ets_berth_eu"] * eua \
-        + COV["fueleu_berth_eu"] * fueleu_value_per_t(fb, period)
+        + COV["fueleu_berth_eu"] * fueleu_value_per_t(fb, period, basis)
     v_ports_t = fuel_mult * FUEL_USD[fuel_berth] / USD_EUR + cf_b * COV["uk_ets_berth"] * uka
     sea = dict(res["sea"])
     sea["fifth unit"] = res5["sea"]["R1"] - res["sea"]["R1"]
@@ -151,9 +156,10 @@ def energy_scope(res):
 
 
 def wind_step_value(e_mj, i_mean, df=0.01):
-    """Annual value (EUR) of improving f_wind by df: at the penalty rate and at the pool price."""
+    """Annual value (EUR) of improving f_wind by df: at the pool prices of October and March 2026 and at the penalty
+    rate (upper bound)."""
     return dict(penalty=df * e_mj / VLSFO_MJ * PENALTY, pool=df * i_mean * e_mj / 1e6 * POOL_EUR_T,
-                t_co2e=df * i_mean * e_mj / 1e6)
+                pool_high=df * i_mean * e_mj / 1e6 * POOL_HIGH, t_co2e=df * i_mean * e_mj / 1e6)
 
 
 def capex_pv(n_units):
@@ -161,7 +167,37 @@ def capex_pv(n_units):
     return tuple(n_units * (c + o * annuity()) for c, o in zip(CAPEX_ROTOR, OPEX_ROTOR))
 
 
-VALUE_SCEN = ("A", "A+", "A-VG", "A-VG 207", "A-VG 282")
+VALUE_SCEN = ("A", "A+", "A-VG", "A-VG 207", "A-VG 282", "A-VG-D", "A-VG-LD")
+BASES = {"pool": POOL_EUR_T, "pool_high": POOL_HIGH, "penalty": "penalty"}
+REWARD_KEYS = (("R1", "R1"), ("fifth unit", "R1x5"), ("T3x", "T3x"), ("T3", "T3x"), ("R1-30", "R1-30"), ("R1t", "R1t"),
+               ("R1t-30", "R1t-30"))
+
+
+def reward(fwe, step):
+    """Annual value (EUR) of the change of f_wind of each option (relative to R0 for R1, to R1 for the others)."""
+    wind = {}
+    for k, key in REWARD_KEYS:
+        f = fwe[key]["f_wind"]
+        base = 1.0 if k == "R1" else fwe["R1"]["f_wind"]
+        wind[k] = dict(f_wind=f, ratio=fwe[key]["ratio"], df=base - f,
+                       **{f"eur_{b}": (base - f) / 0.01 * step[b] for b in BASES})
+    return wind
+
+
+def with_reward(res, res5, fwe, period="2025-2029"):
+    """Value of fuel plus FuelEU wind reward, each basis with the FuelEU part of the fuel valued alike; and the largest
+    investment it justifies."""
+    e_mj, i_mean = energy_scope(res)
+    step = wind_step_value(e_mj, i_mean)
+    wind = reward(fwe, step)
+    out = {}
+    for b, basis in BASES.items():
+        v, unit = values(res, res5, period=period, basis=basis)
+        out[b] = {k: dict(eur_fuel=v[k]["eur_total"], eur_reward=wind[k][f"eur_{b}"],
+                          max_investment=(v[k]["eur_total"] + wind[k][f"eur_{b}"]) * annuity())
+                  for k, _ in REWARD_KEYS}
+        out[b]["_eur_t_sea"] = unit["eur_t_sea"]
+    return out, wind, step, e_mj, i_mean
 
 
 def main():
@@ -169,16 +205,19 @@ def main():
     fw = json.load(open(os.path.join(HERE, "fueleu_wind.json"), encoding="utf-8"))["results"]
     d, groups, nu, ng = rm.load_wind()
     out = dict(prices=dict(fuel_usd=FUEL_USD, usd_eur=USD_EUR, eua=EUA, eua_range=EUA_RANGE, uka=UKA, elec=ELEC,
-                           pool_eur_t=POOL_EUR_T),
+                           pool_eur_t=POOL_EUR_T, pool_high_eur_t=POOL_HIGH),
                ghg_intensity={k: ghg_intensity(v) for k, v in FUELS.items()},
                fueleu_eur_t={per: {f: fueleu_value_per_t(f, per) for f in FUELS} for per in LIMIT_CUT},
+               fueleu_eur_t_pool={per: {f: fueleu_value_per_t(f, per, POOL_EUR_T) for f in FUELS} for per in LIMIT_CUT},
                annuity=annuity(), capex_rotor=CAPEX_ROTOR, opex_rotor=OPEX_ROTOR,
                present_cost_4_rotors=capex_pv(4), present_cost_5_rotors=capex_pv(5), scenarios={})
     for esc in VALUE_SCEN:
         p = rm.P(**cf.COEF_SCENARIOS[esc])
         res = rm.annual(d, groups, nu, ng, p)
         res5 = rm.annual(d, groups, nu, ng, rm.P(n_units=5, **cf.COEF_SCENARIOS[esc]))
-        cases = {"2026, no OPS": dict(period="2025-2029")}
+        cases = {"2026, no OPS": dict(period="2025-2029"),
+                 "2026, no OPS, FuelEU at 200 EUR/t": dict(period="2025-2029", basis=POOL_HIGH),
+                 "2026, no OPS, FuelEU at the penalty rate": dict(period="2025-2029", basis="penalty")}
         if esc == "A":
             cases.update({
                 "2026, no OPS, EUA -30 %": dict(period="2025-2029", eua=EUA_RANGE[0]),
@@ -190,20 +229,15 @@ def main():
                 "2030, with OPS in both ports (250 EUR/MWh)": dict(period="2030-2034", ops=True, elec=ELEC[1]),
                 "2035, with OPS": dict(period="2035-2039", ops=True, elec=ELEC[0]),
             })
-        e_mj, i_mean = energy_scope(res)
-        step = wind_step_value(e_mj, i_mean)
         fwe = fw[esc]
-        f_r0 = 1.0
-        wind = {}
-        for k, key in (("R1", "R1"), ("fifth unit", "R1x5"), ("T3x", "T3x"), ("T3", "T3x"), ("R1-30", "R1-30"),
-                       ("R1t", "R1t")):
-            f = fwe[key]["f_wind"]
-            base = f_r0 if k == "R1" else fwe["R1"]["f_wind"]
-            wind[k] = dict(f_wind=f, ratio=fwe[key]["ratio"], df=base - f,
-                           eur_penalty=(base - f) / 0.01 * step["penalty"],
-                           eur_pool=(base - f) / 0.01 * step["pool"])
+        comb, wind, step, e_mj, i_mean = with_reward(res, res5, fwe)
         e = dict(energy_fueleu_MJ=e_mj, mean_intensity=i_mean, step_001=step, f_wind=wind, cases={},
-                 R0=res["fuel_total"], R0_sea=res["fuel_sea"], R0_berth=res["fuel_berth"])
+                 fuel_plus_reward=comb, R0=res["fuel_total"], R0_sea=res["fuel_sea"], R0_berth=res["fuel_berth"])
+        # version 6 (R3-3): the ship sails outside the modelled season too (EU MRV: 5,600-7,000 h at sea a year), and
+        # f_wind applies to all the energy of the reporting period; value with two rotations a week all year
+        ry = rm.annual(d, groups, nu, ng, p, seasons=rm.ALL_SEASONS)
+        ry5 = rm.annual(d, groups, nu, ng, rm.P(n_units=5, **cf.COEF_SCENARIOS[esc]), seasons=rm.ALL_SEASONS)
+        e["whole_year"] = dict(R1_t=ry["sea"]["R1"], fuel_plus_reward=with_reward(ry, ry5, fwe)[0])
         for lab, kw in cases.items():
             v, unit = values(res, res5, **kw)
             e["cases"][lab] = dict(values=v, per_tonne=unit)
@@ -223,10 +257,14 @@ def main():
     for esc, e in out["scenarios"].items():
         st = e["step_001"]
         print(f"\n== {esc}: FuelEU energy {e['energy_fueleu_MJ'] / 1e6:.0f} TJ; step of 0.01 = {st['t_co2e']:.0f} t CO2e "
-              f"= {st['penalty'] / 1e3:.0f} kEUR (penalty) or {st['pool'] / 1e3:.0f} kEUR (pool)")
-        print("   f_wind: " + "; ".join(f"{k} {v['f_wind']:.2f} ({v['ratio']:.3f}, df {v['df']:.2f}, "
-                                        f"{v['eur_penalty'] / 1e3:.0f}/{v['eur_pool'] / 1e3:.0f} kEUR)"
+              f"= {st['pool'] / 1e3:.0f} / {st['pool_high'] / 1e3:.0f} kEUR (pool 95.8 / 200 EUR/t) or "
+              f"{st['penalty'] / 1e3:.0f} kEUR (penalty)")
+        print("   f_wind: " + "; ".join(f"{k} {v['f_wind']:.2f} ({v['ratio']:.3f}, df {v['df']:.2f})"
                                         for k, v in e["f_wind"].items()))
+        for b in BASES:
+            c = e["fuel_plus_reward"][b]
+            print(f"   fuel + reward, {b}: " + "; ".join(f"{k} {c[k]['max_investment'] / 1e6:.2f}" for k, _ in REWARD_KEYS)
+                  + f" MEUR; whole year R1 {e['whole_year']['fuel_plus_reward'][b]['R1']['max_investment'] / 1e6:.2f}")
         for lab, c in e["cases"].items():
             u = c["per_tonne"]
             print(f"  {lab}: EUR/t sea {u['eur_t_sea']:.0f}; Bilbao {u['eur_t_bilbao']:.0f}; Portsmouth {u['eur_t_portsmouth']:.0f}")

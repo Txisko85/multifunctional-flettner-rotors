@@ -206,6 +206,7 @@ class P:
         self.m_cap = None      # common structural envelope (m_cap_value)
         self.d_alt = 5.0       # diameter of the wider comparator (R1-D5), same height and De = 2D
         self.turb_dang = 0.0   # rotation (degrees) of the flow reaching the turbine towards the lift side
+        self.heel_mult = 1.0   # version 6: factor on the induced resistance for the effect of heel (sensitivity)
         self.__dict__.update(cf.CENTRAL_V4)
         self.__dict__.update(kw)
         if self.v1 or self.v3 or self.level0 or self.v4:
@@ -280,8 +281,8 @@ def induced(y, n_m, v_s, p):
         return 0.0 * np.asarray(y, float)
     if p.sir_model == "mmg":
         a, b, c = _quad(v_s, p)
-        return a * y * y + b * y * n_m + c * n_m * n_m
-    return sir_coef(v_s, p) * y * y
+        return p.heel_mult * (a * y * y + b * y * n_m + c * n_m * n_m)
+    return p.heel_mult * sir_coef(v_s, p) * y * y
 
 
 def m_cap_value(p):
@@ -413,7 +414,7 @@ def bin_terms(u_rot, ratio, gamma, v_s, p):
     out = dict(rot=0.0, rot_fx=0.0, ext=0.0, vawt_opt=0.0, vawt_raw=0.0, sav=None, sav3=None,
                running=False, cosb=1.0, k=0.0, pen_r1=0.0, fy_r1=0.0, f_s=0.0,
                b_stop=0.0, ext_raw=None, vawt_ok=False, r0_wind=0.0, pen_self=0.0, pen_cross=0.0,
-               r30=0.0, b_stop30=0.0, spin_r1=0.0, rot_run=0.0, r_d=0.0)
+               r30=0.0, b_stop30=0.0, spin_r1=0.0, rot_run=0.0, r_d=0.0, r30_run=0.0)
     eta_d = p.eta_d
     xs_m, xu_m = p.x_s * LPP, p.x_u * LPP
     if p.r0_wind:
@@ -526,7 +527,7 @@ def bin_terms(u_rot, ratio, gamma, v_s, p):
             stop30 = b_stop + bs30 - float(pen(fy_stop + fys30))
         else:
             stop30 = 0.0
-        out["r30"], out["b_stop30"] = max(run30, stop30), stop30
+        out["r30"], out["b_stop30"], out["r30_run"] = max(run30, stop30), stop30, run30
     # wider rotor of the same height (comparator R1-D5, version 5): same coefficients (with an endplate, C_L hardly
     # depends on the aspect ratio in De Marco et al. 2016), area and spin power with its diameter, the same largest
     # surface speed
@@ -612,7 +613,7 @@ def topologies(t):
       intended : opens only if the rotor does not pay and the apparent wind pushes (from abaft the beam);
       astern   : opens whenever the apparent wind pushes, even if the rotor pays.
     Comparators: R1t, tiltable rotor (tilted, it has no drag and no side force); R1-30, 30 m rotor; R1-D5, wider rotor;
-    R1t+X, tiltable rotor with extension. Keys starting with '_' are diagnostics per unit."""
+    R1t+X, tiltable rotor with extension; R1t-30, tiltable 30 m rotor (version 6). Keys starting with '_' are diagnostics per unit."""
     r1, be, run = t["rot"], t["ext"], t["running"]
     s, s3 = t["sav"], t["sav3"]
     push = t["cosb"] < 0.0
@@ -642,6 +643,7 @@ def topologies(t):
         "R1-30": t["r30"] - r1,
         "R1-D5": t["r_d"] - r1,
         "R1t+X": max(0.0, t["rot_run"], r1 + be) - r1,
+        "R1t-30": max(0.0, t["r30_run"]) - r1,
         "_pen R1": t["pen_r1"],          # diagnostic: induced resistance paid by R1 (kW per unit)
         "_pen own": t["pen_self"],
         "_pen cross": t["pen_cross"],

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-Graphical abstract of A1 for Applied Energy (21-10-2026; version 4, 26-10-2026; version 5, 27-10-2026: April-October,
+Graphical abstract for Applied Energy (21-10-2026; version 4, 26-10-2026; version 5, 27-10-2026: April-October,
 scenario A-VG).
 
 13 cm x 5.2 cm: the 2.5:1 proportion of Elsevier (minimum 1328 x 531 pixels), legible at 13 cm wide.

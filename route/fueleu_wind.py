@@ -69,8 +69,10 @@ def f_wind_interp(r):
     return float(np.interp(r, xs, fs))
 
 
-def unit_terms(u_rot, gamma, v_s, p, config):
-    """Propulsive force (N) and electrical power (W) of one unit with the best setting (Circ.896)."""
+def unit_terms(u_rot, gamma, v_s, p, config, n_units=4):
+    """Propulsive force (N) and electrical power (W) of one unit with the best setting (Circ.896). With p.int_frac > 0
+    (version 6, sensitivity), the n - 1 downstream units lose that fraction of their lift when the apparent wind is
+    within p.int_beta of the centreline, as in the route model (Circ.896, 2.4.2.4, asks for multi-unit coefficients)."""
     ratio = (55.0 / 40.0) ** ALPHA
     u_a, b = rm.apparent(u_rot, gamma, v_s)
     if u_a < 0.5:
@@ -83,35 +85,46 @@ def unit_terms(u_rot, gamma, v_s, p, config):
     if ks.size == 0 or ks[-1] < k_max - 1e-9:
         ks = np.append(ks, k_max)
     cl, cd = rm.rotor_coeffs(ks, p)
+    f_int = 1.0
+    if p.int_frac > 0.0:
+        bd = math.degrees(abs(b))
+        if bd < p.int_beta or bd > 180.0 - p.int_beta:
+            f_int = 1.0 - p.int_frac * (n_units - 1) / n_units
+    cl = cl * f_int
     fx = q * rm.A_F * (cl * sb - cd * cb)
     pel = rm.spin_power(u_a, ks, p.cf) / (rm.ETA_MOT * rm.ETA_CONV)
     stop_f = -p.cd0 * q * rm.A_F * cb
     u_at, bt = rm.apparent(u_rot * ratio, gamma, v_s)
     qt = 0.5 * rm.RHO * u_at ** 2
     sbt, cbt = math.sin(bt), math.cos(bt)
-    opts = [(stop_f, 0.0)] if config != "R1t" else [(0.0, 0.0)]
+    opts = [(stop_f, 0.0)] if config not in ("R1t", "R1t-30") else [(0.0, 0.0)]
     if config in ("R1", "R1t", "T3x"):
         opts += list(zip(fx, pel))
     if config == "T3x":
         u_sx = ks * u_a * rm.D_X / rm.D_F
         clx, cdx = rm.rotor_coeffs(u_sx / u_at, p)
+        clx = clx * f_int
         fx_x = qt * rm.A_X * (p.cl_ext * clx * sbt - cdx * cbt)
         p_x = 0.5 * rm.RHO * p.cf * u_sx ** 3 * math.pi * rm.D_X * rm.H_X / (rm.ETA_MOT * rm.ETA_CONV)
         opts += list(zip(fx + fx_x, pel + p_x))
-    if config == "R1-30":
+    if config in ("R1-30", "R1t-30"):
         u_s30 = ks * u_a
         clu, cdu = rm.rotor_coeffs(u_s30 / u_at, p)
+        clu = clu * f_int
         fx_u = qt * rm.A_UP * (p.f30 * clu * sbt - cdu * cbt)
         p_u = 0.5 * rm.RHO * p.cf * u_s30 ** 3 * math.pi * rm.D_F * rm.H_X / (rm.ETA_MOT * rm.ETA_CONV)
-        opts = [(stop_f - p.cd0 * qt * rm.A_UP * cbt, 0.0)] + list(zip(fx + fx_u, pel + p_u))
-    best = max(opts, key=lambda o: o[0] * v_s / ETA_D_CIRC - o[1])
+        base = [(stop_f - p.cd0 * qt * rm.A_UP * cbt, 0.0)] if config == "R1-30" else [(0.0, 0.0)]
+        opts = base + list(zip(fx + fx_u, pel + p_u))
+    eta = getattr(p, "eta_d_circ", ETA_D_CIRC)
+    best = max(opts, key=lambda o: o[0] * v_s / eta - o[1])
     return float(best[0]), float(best[1])
 
 
 def p_wind_circ(p, config="R1", n_units=4):
     """P_Wind (kW) of n_units units with Circ.896, and the fraction of probability used."""
-    v_kn = v_ref(p)
+    v_kn = getattr(p, "v_ref_kn", None) or v_ref(p)
     v = v_kn * rm.KN
+    eta = getattr(p, "eta_d_circ", ETA_D_CIRC)
     F, P = np.zeros_like(W), np.zeros_like(W)
     for i, u10 in enumerate(U10):
         u_rot = u10 * (40.0 / 10.0) ** ALPHA
@@ -120,15 +133,15 @@ def p_wind_circ(p, config="R1", n_units=4):
             if j > 36:                                   # port-starboard symmetry
                 F[i, j], P[i, j] = F[i, 72 - j], P[i, 72 - j]
                 continue
-            f, pw = unit_terms(u_rot, g, v, p, config)
+            f, pw = unit_terms(u_rot, g, v, p, config, n_units)
             F[i, j], P[i, j] = n_units * f / 1e3, n_units * pw / 1e3      # kN, kW
     order = np.argsort(-F, axis=None, kind="stable")
     wf, ff, pf = W.ravel()[order], F.ravel()[order], P.ravel()[order]
     cum = np.cumsum(wf)
     q = int(np.searchsorted(cum, 0.5)) + 1
     ws = wf[:q].sum()
-    p_wind = (0.5144 * v_kn / ETA_D_CIRC * (ff[:q] * wf[:q]).sum() - (pf[:q] * wf[:q]).sum()) / ws
-    p_all = (0.5144 * v_kn / ETA_D_CIRC * (F * W).sum() - (P * W).sum()) / W.sum()
+    p_wind = (0.5144 * v_kn / eta * (ff[:q] * wf[:q]).sum() - (pf[:q] * wf[:q]).sum()) / ws
+    p_all = (0.5144 * v_kn / eta * (F * W).sum() - (P * W).sum()) / W.sum()
     return dict(p_wind_kw=float(p_wind), q=q, prob_used=float(ws), v_ref_kn=v_kn, p_wind_whole_matrix_kw=float(p_all))
 
 
@@ -144,8 +157,10 @@ def p_wind_route(groups, nu, ng, p, n_units=4):
     return n_units * acc / hrs
 
 
-SCENARIOS = ("A", "A+", "AB", "B", "A-VG 207", "A-VG", "A-VG 282")
-OPTIONS = (("R1", "R1", 4), ("R1x5", "R1", 5), ("T3x", "T3x", 4), ("R1-30", "R1-30", 4), ("R1t", "R1t", 4))
+SCENARIOS = ("A", "A+", "AB", "B", "A-VG 207", "A-VG", "A-VG 282", "A-VG-D", "A-VG-LD")
+OPTIONS = (("R1", "R1", 4), ("R1x5", "R1", 5), ("T3x", "T3x", 4), ("R1-30", "R1-30", 4), ("R1t", "R1t", 4),
+           ("R1t-30", "R1t-30", 4))
+P_PTO = 2000.0             # kW: shaft-generator output deducted from MCR in P_Prop (assumed: sized for the hotel load)
 
 
 def main():
@@ -167,6 +182,38 @@ def main():
         print(f"{esc:9s} " + "  ".join(f"{lab} {v['p_wind_kw']:6.0f} kW ({v['ratio']:.3f}, f {v['f_wind']:.2f}/"
                                          f"{v['f_wind_interpolated']:.3f})" for lab, v in res.items())
               + f"  | route (v4) {res['R1']['route_approx_kw']:.0f} kW ({res['R1']['route_approx_ratio']:.3f})")
+    # version 6 (third simulated review, R3-2): sensitivity of P_Wind/P_Prop of the four rotors to the inputs a
+    # verification would fix, and the lift multiplier of scenario A at which the ratio reaches 0.10
+    sens = {}
+    p_me_pto = 0.75 * (rm.P_MCR - P_PTO)
+    for esc in ("A", "A-VG", "A-VG-D", "A-VG-LD"):
+        base = dict(cf.COEF_SCENARIOS[esc])
+        cases = {"eta_D 0.65": (dict(eta_d_circ=0.65), P_ME), "eta_D 0.75": (dict(eta_d_circ=0.75), P_ME),
+                 "V_ref 22.0 kn": (dict(v_ref_kn=22.0), P_ME), "V_ref 22.5 kn": (dict(v_ref_kn=22.5), P_ME),
+                 "P_Prop with PTO deduction": ({}, p_me_pto),
+                 "interference -10 % (|beta| < 30)": (dict(int_frac=0.10), P_ME),
+                 "interference -20 % (|beta| < 30)": (dict(int_frac=0.20), P_ME),
+                 "interference -20 % (|beta| < 60)": (dict(int_frac=0.20, int_beta=60.0), P_ME)}
+        sens[esc] = {}
+        for lab, (kw, pme) in cases.items():
+            p = rm.P(**{**base, **kw})
+            for k_, v_ in kw.items():
+                setattr(p, k_, v_)
+            r = p_wind_circ(p, "R1", 4)
+            sens[esc][lab] = dict(p_wind_kw=r["p_wind_kw"], ratio=r["p_wind_kw"] / pme)
+    lo, hi = 1.0, 1.6
+    for _ in range(30):
+        mid = 0.5 * (lo + hi)
+        if p_wind_circ(rm.P(w=1.0, cl_mult=mid), "R1", 4)["p_wind_kw"] / P_ME < 0.10:
+            lo = mid
+        else:
+            hi = mid
+    out["sensitivity"] = sens
+    out["cl_mult_for_0.10"] = 0.5 * (lo + hi)
+    out["p_me_with_pto_kw"] = p_me_pto
+    for esc, d_ in sens.items():
+        print(f"{esc:8s} " + "; ".join(f"{k} {v['ratio']:.3f}" for k, v in d_.items()))
+    print(f"C_L multiplier of scenario A for P_Wind/P_Prop = 0.10: {out['cl_mult_for_0.10']:.3f}")
     json.dump(out, open(os.path.join(HERE, "fueleu_wind.json"), "w", encoding="utf-8"), indent=1, ensure_ascii=False)
     return out
 

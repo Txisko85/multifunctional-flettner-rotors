@@ -16,7 +16,7 @@ from route_model import P, annual, table, break_even, load_wind, mean_benefits, 
 
 d, groups, nu, ng = load_wind()
 base = annual(d, groups, nu, ng)
-KEYS_SEA = ("R1", "T3x", "T3", "T4", "T1", "T2", "T5", "R1t", "R1-30", "R1-D5", "R1t+X", "_pen R1", "_pen own",
+KEYS_SEA = ("R1", "T3x", "T3", "T4", "T1", "T2", "T5", "R1t", "R1-30", "R1-D5", "R1t+X", "R1t-30", "_pen R1", "_pen own",
             "_pen cross",
             "_R1 thrust", "_R1 spin", "_R1 stopped", "_R0 wind", "T5 claim1", "T5 intended", "T5 astern",
             "T2 claim1", "T2 intended", "T3 claim1", "T3 intended")
@@ -29,7 +29,7 @@ def summ(r, extra=None):
            "pen_R1": round(r["sea"]["_pen R1"], 2)}
     for k in ("T3x", "T3", "T4", "T1", "T2", "T5"):
         out[k] = round(t[k], 2)
-    for k in ("R1t", "R1-30", "R1-D5", "R1t+X", "T5 claim1", "T5 intended", "T5 astern"):
+    for k in ("R1t", "R1-30", "R1-D5", "R1t+X", "R1t-30", "T5 claim1", "T5 intended", "T5 astern"):
         out[k] = round(r["sea"][k], 2)
     out["T5_sea"] = round(r["sea"]["T5"], 2)
     out["thrust"], out["spin"], out["stopped"] = (round(r["sea"][k], 2) for k in ("_R1 thrust", "_R1 spin",
@@ -134,6 +134,15 @@ scen.update({
     "Savonius not widened": (P(ds=1.0), None),
     "assumed turbine (version 2: Cp 0.25, Cp/Ct 0.4)": (P(turb="assumed"), None),
     "turbine turning opposite to the rotor": (P(corot=False), None),
+    # version 6 (third simulated review)
+    "heel: induced resistance x2.1 (4 DOF against 3 DOF, Bickert et al. 2025)": (P(heel_mult=2.1), None),
+    "common envelope of the reference rotor, f_X 0.90": (P(m_cap="ref", cl_ext=0.90), None),
+    "common envelope of the reference rotor, f_X 1.30": (P(m_cap="ref", cl_ext=1.30), None),
+    "five units, tandem interference -10 % (|beta| < 30°)": (P(n_units=5, int_frac=0.10), None),
+    "five units, tandem interference -20 % (|beta| < 30°)": (P(n_units=5, int_frac=0.20), None),
+    "five units, tandem interference -20 % (|beta| < 60°)": (P(n_units=5, int_frac=0.20, int_beta=60.0), None),
+    "A-VG-D, heel x2.1": (P(heel_mult=2.1, **cf.COEF_SCENARIOS["A-VG-D"]), None),
+    "A-VG, heel x2.1": (P(heel_mult=2.1, **cf.COEF_SCENARIOS["A-VG"]), None),
 })
 res["scenarios"] = {k: summ(annual(d, groups, nu, ng, p, seasons=ss)) for k, (p, ss) in scen.items()}
 
